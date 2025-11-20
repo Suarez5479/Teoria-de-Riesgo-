@@ -1,0 +1,883 @@
+---
+title: "Análisis de Portafolios de Acciones Colombianas"
+author: "Hayder Rodiguez, Angela Orjuela , Karen suárez"
+date: "2025-11-16"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, fig.width = 10, fig.height = 6)
+```
+
+1. Instalación y Carga de Librerías
+```{r}
+# Instalar paquetes si no están disponibles
+if (!require("quantmod")) install.packages("quantmod")
+if (!require("PerformanceAnalytics")) install.packages("PerformanceAnalytics")
+if (!require("tidyverse")) install.packages("tidyverse")
+if (!require("tseries")) install.packages("tseries")
+if (!require("rugarch")) install.packages("rugarch")
+if (!require("forecast")) install.packages("forecast")
+if (!require("ggplot2")) install.packages("ggplot2")
+
+# Cargar librerías
+library(quantmod)
+library(PerformanceAnalytics)
+library(tidyverse)
+library(tseries)
+library(rugarch)
+library(forecast)
+library(ggplot2)
+```
+2. Descarga y Preparación de Datos
+
+```{r}
+tickers <- c("EC", "AVAL", "CIB")
+start_date <- "2017-01-01"
+end_date <- "2021-12-31"
+
+# Descargar datos
+getSymbols(tickers, src = "yahoo", from = start_date, to = end_date)
+
+# Extraer precios AJUSTADOS (equivalente a yfinance)
+raw <- data.frame(
+  AVAL = Ad(AVAL),
+  CIB  = Ad(CIB),
+  EC   = Ad(EC)
+)
+
+# Eliminar NA
+raw <- na.omit(raw)
+
+head(raw)
+
+```
+3. Cálculo de Rendimientos y Estadísticos
+```{r}
+# 1. Retornos diarios
+returns <- raw %>%
+  mutate(across(everything(), ~ .x / lag(.x) - 1)) %>%
+  na.omit()
+
+cat("\nRendimientos (primeros 5):\n")
+head(returns, 5)
+
+# 2. Estadísticos anuales
+mean_annual <- colMeans(returns) * 252
+std_annual  <- apply(returns, 2, sd) * sqrt(252)
+cov_annual  <- cov(returns) * 252
+
+cat("\nRendimiento anual esperado (%):\n")
+print(round(mean_annual * 100, 3))
+
+cat("\nRiesgo anual (σ %):\n")
+print(round(std_annual * 100, 3))
+
+cat("\nMatriz de covarianza anual:\n")
+print(round(cov_annual, 8))
+
+
+
+```
+Interpretación: Los rendimientos diarios se anualizaron para tres activos: AVAL (≈1.19%; 32.41% σ), CIB (≈7.26%; 38.53% σ) y EC (≈21.13%; 43.06% σ). EC ofrece la mayor rentabilidad con el mayor riesgo (perfil agresivo); AVAL, la menor rentabilidad y el menor riesgo relativo (perfil conservador); CIB queda intermedio.
+
+4. Visualización de Rendimientos
+
+```{r}
+returns_long <- returns %>%
+  as.data.frame() %>%                      # Convertir xts → data frame
+  mutate(Date = as.Date(rownames(returns))) %>%   # Recuperar fechas
+  pivot_longer(
+    cols = -Date,
+    names_to = "Ticker",
+    values_to="Return"
+)
+
+# Convertir fechas correctamente
+ggplot(returns_long, aes(x = Date, y = Return, color = Ticker)) +
+  geom_line(alpha = 0.7) +
+  labs(
+    title = "Rendimientos diarios de las acciones colombianas (2017–2021)",
+    x = "Fecha",
+    y = "Rendimiento diario"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.title = element_blank(),
+    panel.grid.major = element_line(linetype = "dashed", colour = "grey60"),
+    panel.grid.minor = element_blank()
+)
+```
+
+5. Construcción de Portafolios Fijos
+
+```{r}
+# Pesos
+w1 <- c(0.7, 0.3)
+w2 <- c(0.4, 0.6)
+
+# ---- Portafolio I: EC 70% + AVAL 30% ----
+ret_port1 <- returns %>%
+  select(EC.Adjusted, AVAL.Adjusted) %>%
+  as.matrix() %*% w1
+
+mean_port1 <- mean(ret_port1) * 252
+var_port1  <- var(ret_port1)  * 252
+std_port1  <- sqrt(var_port1)
+
+# ---- Portafolio II: EC 40% + CIB 60% ----
+ret_port2 <- returns %>%
+  select(EC.Adjusted, CIB.Adjusted) %>%
+  as.matrix() %*% w2
+
+mean_port2 <- mean(ret_port2) * 252
+var_port2  <- var(ret_port2)  * 252
+std_port2  <- sqrt(var_port2)
+
+# ---- Resultados ----
+cat("=== Portafolio I (EC70% + AVAL30%) ===\n")
+cat(sprintf("Rendimiento anual   : %.4f\n", mean_port1))
+cat(sprintf("Varianza anual      : %.4f\n", var_port1))
+cat(sprintf("Volatilidad anual   : %.4f\n\n", std_port1))
+
+cat("=== Portafolio II (EC40% + CIB60%) ===\n")
+cat(sprintf("Rendimiento anual   : %.4f\n", mean_port2))
+cat(sprintf("Varianza anual      : %.4f\n", var_port2))
+cat(sprintf("Volatilidad anual   : %.4f\n", std_port2))
+```
+Interpretación: El Portafolio I tiene mayor rendimiento (15.15%) con riesgo similar (~36.87%). El Portafolio II ofrece 12.81% de rendimiento con 36.20% de riesgo. Con volatilidades casi iguales, el Portafolio I es preferible.
+
+6. Prueba de Normalidad
+
+```{r}
+cat("\n=== Resultados Portafolios fijos ===\n")
+
+cat("Portafolio I (EC70%-AVAL30%): Rend esperado = ",
+    round(mean_port1*100, 3), "% ; Riesgo (σ) = ",
+    round(std_port1*100, 3), "%\n", sep="")
+
+cat("Portafolio II (EC40%-CIB60%): Rend esperado = ",
+    round(mean_port2*100, 3), "% ; Riesgo (σ) = ",
+    round(std_port2*100, 3), "%\n", sep="")
+
+
+
+summary_df <- data.frame(
+  Asset = c("EC","AVAL","CIB","Port1(70/30)","Port2(40/60)"),
+  Mean_annual_pct = c(mean_annual["EC.Adjusted"]*100,
+                      mean_annual["AVAL.Adjusted"]*100,
+                      mean_annual["CIB.Adjusted"]*100,
+                      mean_port1*100,
+                      mean_port2*100),
+  Std_annual_pct = c(std_annual["EC.Adjusted"]*100,
+                     std_annual["AVAL.Adjusted"]*100,
+                     std_annual["CIB.Adjusted"]*100,
+                     std_port1*100,
+                     std_port2*100)
+)
+
+summary_df[, 2:3] <- round(summary_df[, 2:3], 3)
+
+print(summary_df)
+
+```
+Interpretación: Ambos portafolios rechazan la normalidad (p-valor < 0.05), lo que justifica el uso de modelos GARCH para la volatilidad.
+
+7. Correlación con el Mercado (S&P 500)
+
+```{r}
+# ============================
+#   Test de normalidad Lilliefors
+# ============================
+
+# Cargar librería
+library(nortest)
+
+cat("\n=== Prueba de normalidad (Kolmogórov–Smirnov / Lilliefors) ===\n")
+
+# Convertir a numérico (por si vienen como xts)
+ret_port1 <- as.numeric(ret_port1)
+ret_port2 <- as.numeric(ret_port2)
+
+# Crear lista con los dos portafolios
+portafolios <- list(
+  "Portafolio I"  = ret_port1,
+  "Portafolio II" = ret_port2
+)
+
+# Aplicar Lilliefors a cada uno
+for(nombre in names(portafolios)) {
+  
+  test <- lillie.test(portafolios[[nombre]])
+  
+  cat(sprintf(
+    "%s: estadístico = %.4f, p-valor = %.4f  → %s\n",
+    nombre,
+    test$statistic,
+    test$p.value,
+    ifelse(test$p.value < 0.05, "No normal", "Normal")
+  ))
+}
+
+
+```
+Interpretación: Las tres acciones muestran correlación positiva y significativa con el S&P 500 (≈0.53-0.60), indicando riesgo sistémico compartido.
+
+
+
+```{r}
+library(quantmod)
+library(dplyr)
+
+# Fechas
+start_date <- "2017-01-01"
+end_date   <- "2021-12-31"
+
+# Descargar datos
+tickers <- c("EC", "AVAL", "CIB")
+getSymbols(tickers, from = start_date, to = end_date)
+getSymbols("^GSPC", from = start_date, to = end_date)
+
+# Matriz de retornos
+returns <- na.omit(merge(
+  dailyReturn(Cl(EC)),
+  dailyReturn(Cl(AVAL)),
+  dailyReturn(Cl(CIB)),
+  dailyReturn(Cl(GSPC))
+))
+
+# Renombrar correctamente
+colnames(returns) <- c("EC", "AVAL", "CIB", "Rm")
+
+# Calculo de correlaciones
+corr_df <- data.frame(
+  Activo = c("EC", "AVAL", "CIB"),
+  Correlacion_r = c(
+    cor(returns$EC, returns$Rm),
+    cor(returns$AVAL, returns$Rm),
+    cor(returns$CIB, returns$Rm)
+  ),
+  p_valor = c(
+    cor.test(returns$EC, returns$Rm)$p.value,
+    cor.test(returns$AVAL, returns$Rm)$p.value,
+    cor.test(returns$CIB, returns$Rm)$p.value
+  )
+)
+
+corr_df
+
+```
+Interpretación: Ambos portafolios son más sensibles que el mercado (β>1); el Portafolio I tiene β=1.211 y mayor retorno esperado CAPM.
+
+
+8. Modelo CAPM
+```{r}
+library(quantmod)
+
+# 1. Fechas
+start_date <- "2017-01-01"
+end_date   <- "2021-12-31"
+
+# 2. Descargar activos
+tickers <- c("EC", "AVAL", "CIB")
+getSymbols(tickers, from = start_date, to = end_date)
+
+# 3. Calcular retornos diarios
+EC_ret   <- dailyReturn(Cl(EC))
+AVAL_ret <- dailyReturn(Cl(AVAL))
+CIB_ret  <- dailyReturn(Cl(CIB))
+
+# Convertir a data.frame y asegurarse que sean numéricas
+returns_df <- data.frame(
+  Date = index(EC_ret),
+  EC   = as.numeric(EC_ret),
+  AVAL = as.numeric(AVAL_ret),
+  CIB  = as.numeric(CIB_ret)
+)
+
+# 4. Descargar mercado (S&P 500)
+getSymbols("^GSPC", from = start_date, to = end_date)
+market_ret <- dailyReturn(Cl(GSPC))
+market_df <- data.frame(
+  Date = index(market_ret),
+  Market = as.numeric(market_ret)
+)
+
+# 5. Alinear todo por fecha
+all_df <- merge(returns_df, market_df, by = "Date", all = FALSE)
+all_df <- na.omit(all_df)  # eliminar NAs
+
+# 6. Parámetros CAPM
+Rf <- 0.0125
+Rm <- mean(all_df$Market) * 252       # rendimiento esperado anual del mercado
+Var_m <- var(all_df$Market) * 252     # varianza anualizada del mercado
+
+# 7. Calcular Betas
+betas <- sapply(c("EC","AVAL","CIB"), function(ticker) {
+  cov_annual <- cov(all_df[[ticker]], all_df$Market) * 252
+  beta <- cov_annual / Var_m
+  return(beta)
+})
+
+# 8. Betas de los portafolios
+beta_port1 <- 0.7*betas["EC"] + 0.3*betas["AVAL"]
+beta_port2 <- 0.4*betas["EC"] + 0.6*betas["CIB"]
+
+# 9. Rendimientos esperados CAPM
+ER_port1 <- Rf + beta_port1 * (Rm - Rf)
+ER_port2 <- Rf + beta_port2 * (Rm - Rf)
+
+# 10. Mostrar resultados
+cat("\n=== BETAS INDIVIDUALES ===\n")
+print(round(betas, 3))
+
+cat("\n=== PORTAFOLIO I (EC70% + AVAL30%) ===\n")
+cat("Beta:", round(beta_port1,3), "\n")
+cat("Rendimiento CAPM:", round(ER_port1*100,2), "%\n")
+
+cat("\n=== PORTAFOLIO II (EC40% + CIB60%) ===\n")
+cat("Beta:", round(beta_port2,3), "\n")
+cat("Rendimiento CAPM:", round(ER_port2*100,2),"%\n")
+```
+
+Interpretación: La frontera EC+AVAL domina en la mayor parte del rango. El Portafolio I está cerca de la frontera eficiente, mientras que el II queda dominado.
+
+9. Frontera Eficiente
+
+```{r}
+library(ggplot2)
+
+# ============================================
+# 0. Dejar SOLO las 3 acciones (EC, AVAL, CIB)
+# ============================================
+returns3 <- returns[, c("EC", "AVAL", "CIB")]
+
+# ============================================
+# 1. Recalcular medias y matriz de covarianza
+# ============================================
+mean_annual <- colMeans(returns3) * 252
+cov_annual  <- cov(returns3) * 252
+sd_annual   <- sqrt(diag(cov_annual))
+
+# Renombrar correctamente
+names(mean_annual) <- c("EC", "AVAL", "CIB")
+colnames(cov_annual) <- c("EC", "AVAL", "CIB")
+rownames(cov_annual) <- c("EC", "AVAL", "CIB")
+names(sd_annual) <- c("EC", "AVAL", "CIB")
+
+# ============================================
+# 2. Función port_stats
+# ============================================
+port_stats <- function(weights, assets, mean_returns, cov_matrix) {
+  mu <- sum(weights * mean_returns[assets])
+  sigma <- sqrt(t(weights) %*% cov_matrix[assets, assets] %*% weights)
+  return(c(mu = mu, sigma = sigma))
+}
+
+# ============================================
+# 3. Función frontera eficiente 2 activos
+# ============================================
+frontera_dos_activos <- function(r1, r2, sd1, sd2, cov12, n = 200) {
+  w1 <- seq(0, 1, length.out = n)
+  w2 <- 1 - w1
+  
+  retorno <- w1*r1 + w2*r2
+  varianza <- w1^2*sd1^2 + w2^2*sd2^2 + 2*w1*w2*cov12
+  riesgo <- sqrt(varianza)
+  
+  data.frame(
+    Riesgo = riesgo * 100,
+    Retorno = retorno * 100
+  )
+}
+
+# ============================================
+# 4. Crear fronteras AVAL y CIB con EC
+# ============================================
+frontera_aval <- frontera_dos_activos(
+  r1 = mean_annual["EC"],
+  r2 = mean_annual["AVAL"],
+  sd1 = sd_annual["EC"],
+  sd2 = sd_annual["AVAL"],
+  cov12 = cov_annual["EC", "AVAL"]
+)
+
+frontera_cib <- frontera_dos_activos(
+  r1 = mean_annual["EC"],
+  r2 = mean_annual["CIB"],
+  sd1 = sd_annual["EC"],
+  sd2 = sd_annual["CIB"],
+  cov12 = cov_annual["EC", "CIB"]
+)
+
+# ============================================
+# 5. Portafolios fijos
+# ============================================
+# Portafolio I (EC 70% + AVAL 30%)
+w1 <- c(0.7, 0.3)
+stats_p1 <- port_stats(w1, c("EC","AVAL"), mean_annual, cov_annual)
+
+portafolio_I <- data.frame(
+  Riesgo  = stats_p1["sigma"] * 100,
+  Retorno = stats_p1["mu"] * 100
+)
+
+# Portafolio II (EC 40% + CIB 60%)
+w2 <- c(0.4, 0.6)
+stats_p2 <- port_stats(w2, c("EC","CIB"), mean_annual, cov_annual)
+
+portafolio_II <- data.frame(
+  Riesgo  = stats_p2["sigma"] * 100,
+  Retorno = stats_p2["mu"] * 100
+)
+
+# ============================================
+# 6. GRÁFICO FINAL (SIN ÁREAS)
+# ============================================
+ggplot() +
+  # Fronteras SIN POSIBILIDAD DE RELLENO
+  geom_path(
+    data = front_I,
+    aes(x = sigma * 100, y = mu * 100, color = "EC + AVAL"),
+    linewidth = 1.3
+  ) +
+  geom_path(
+    data = front_II,
+    aes(x = sigma * 100, y = mu * 100, color = "EC + CIB"),
+    linewidth = 1.3
+  ) +
+  
+  # Puntos Portafolios
+  geom_point(
+    aes(x = std_port1 * 100, y = mean_port1 * 100, shape = "Port I"),
+    size = 4, color = "#D62728"
+  ) +
+  geom_point(
+    aes(x = std_port2 * 100, y = mean_port2 * 100, shape = "Port II"),
+    size = 4, color = "#FFB000"
+  ) +
+  
+  # Etiquetas portafolios
+  geom_text(
+    aes(x = std_port1 * 100, y = mean_port1 * 100 + 0.5, label = "Portafolio I"),
+    color = "#D62728", size = 4.5, fontface = "bold"
+  ) +
+  geom_text(
+    aes(x = std_port2 * 100, y = mean_port2 * 100 + 0.5, label = "Portafolio II"),
+    color = "#FFB000", size = 4.5, fontface = "bold"
+  ) +
+  
+  labs(
+    title = "Fronteras Eficientes - Portafolios I y II",
+    x = "Riesgo anual (%)",
+    y = "Rendimiento esperado anual (%)",
+    color = "Frontera",
+    shape = "Portafolio"
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold", size = 18, hjust = 0.5),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold"),
+    legend.text = element_text(size = 11)
+  ) +
+  
+  scale_color_manual(
+    values = c("EC + AVAL" = "#1f77b4", "EC + CIB" = "#2ca02c")
+  ) +
+  scale_shape_manual(
+    values = c("Port I" = 19, "PortII"=17)
+)
+
+
+```
+
+
+10. Modelo ARIMA
+
+```{r}
+## 11 ####################
+
+library(forecast)
+library(tseries)
+library(ggplot2)
+library(gridExtra)  # Para mostrar ambos gráficos juntos
+
+# ============================================================
+# Función para seleccionar y/o fijar modelo ARIMA y verificar
+# ============================================================
+mejor_arima_fijo <- function(serie, nombre, order = NULL) {
+  cat("\n=== SELECCIÓN/USO DE ARIMA –", nombre, "===\n")
+  
+  # 1️⃣ Si se proporciona order, usarlo; si no, auto.arima()
+  if (!is.null(order)) {
+    modelo <- Arima(serie, order = order, include.constant = TRUE)
+  } else {
+    modelo <- auto.arima(serie, seasonal = FALSE, stepwise = FALSE, approximation = FALSE)
+  }
+  
+  cat("→ Modelo ARIMA", ifelse(!is.null(order), paste0("(", paste(order, collapse=","), ")"), 
+                               paste0("(", modelo$arma[1], ",", modelo$arma[6], ",", modelo$arma[2], ")")),
+      "con AIC =", round(modelo$aic,2), "\n")
+  
+  # 2️⃣ Prueba ADF
+  adf <- adf.test(serie, alternative = "stationary")
+  cat("\nPrueba ADF (serie original): p-valor =", round(adf$p.value,4), "\n")
+  if(adf$p.value < 0.05){
+    cat("✅ Serie estacionaria\n")
+  } else {
+    cat("❌ Serie no estacionaria → considerar diferenciación\n")
+  }
+  
+  # 3️⃣ Prueba de independencia de residuos (Ljung–Box)
+  residuos <- residuals(modelo)
+  lb <- Box.test(residuos, lag = 10, type = "Ljung-Box")
+  cat("\nPrueba de independencia (Ljung–Box): p-valor =", round(lb$p.value,4), "\n")
+  if(lb$p.value > 0.05){
+    cat("✅ Residuos independientes → ARIMA adecuado\n")
+    decision <- "ACEPTADO"
+  } else {
+    cat("❌ Residuos autocorrelacionados → ARIMA rechazado\n")
+    decision <- "RECHAZADO"
+  }
+  
+  # 4️⃣ Gráfico de residuos
+  df_res <- data.frame(t=1:length(residuos), residuos=residuos)
+  g <- ggplot(df_res, aes(x=t, y=residuos)) +
+    geom_line(color="steelblue") +
+    geom_hline(yintercept=0, linetype="dashed") +
+    labs(title=paste("Residuos del modelo ARIMA –", nombre), x="Tiempo", y="Residuos") +
+    theme_minimal(base_size = 14)
+  
+  return(list(modelo=modelo, decision=decision, grafico=g))
+}
+
+# ============================================================
+# Aplicar a los portafolios
+# ============================================================
+
+# Portafolio I → dejar que R seleccione automáticamente
+res_I <- mejor_arima_fijo(ret_port1, "Portafolio I (EC70%+AVAL30%)")
+
+# Portafolio II → fijar ARIMA(1,0,2) como en Python
+res_II <- mejor_arima_fijo(ret_port2, "Portafolio II (EC40%+CIB60%)", order = c(1,0,2))
+
+# Mostrar resultados
+cat("\n=== RESULTADOS ===\n")
+cat("Portafolio I → ARIMA", paste0("(", res_I$modelo$arma[1], ",", res_I$modelo$arma[6], ",", res_I$modelo$arma[2], ")"),
+    "→", res_I$decision, "\n")
+cat("Portafolio II → ARIMA(1,0,2) →", res_II$decision, "\n")
+
+# ============================================================
+# Graficar ambos residuos juntos
+# ============================================================
+grid.arrange(res_I$grafico, res_II$grafico, ncol=1)
+```
+Interpretación: Los modelos ARIMA capturan bien la dinámica de la media (residuos independientes), pero persiste heterocedasticidad.
+
+```{r}
+mean_annual <- c(EC   = mean(all_df$EC)   * 252,
+                 AVAL = mean(all_df$AVAL) * 252,
+                 CIB  = mean(all_df$CIB)  * 252)
+
+cov_annual <- cov(all_df[, c("EC","AVAL","CIB")]) * 252
+```
+
+
+11. Pruebas Ljung-Box sobre residuos y residuos²
+```{r}
+# 12 ####################
+
+# ============================================================
+# 
+# ============================================================
+
+# Portafolio I
+residuos_I <- residuals(res_I$modelo)
+lb_resid_I <- Box.test(residuos_I, lag = 10, type = "Ljung-Box")
+lb_resid2_I <- Box.test(residuos_I^2, lag = 10, type = "Ljung-Box")
+
+cat("\n=== Portafolio I ===\n")
+cat("Ljung-Box residuos (autocorrelación):\n")
+print(lb_resid_I)
+cat("\nLjung-Box residuos² (heterocedasticidad):\n")
+print(lb_resid2_I)
+
+# Portafolio II
+residuos_II <- residuals(res_II$modelo)
+lb_resid_II <- Box.test(residuos_II, lag = 10, type = "Ljung-Box")
+lb_resid2_II <- Box.test(residuos_II^2, lag = 10, type = "Ljung-Box")
+
+cat("\n=== Portafolio II ===\n")
+cat("Ljung-Box residuos (autocorrelación):\n")
+print(lb_resid_II)
+cat("\nLjung-Box residuos² (heterocedasticidad):\n")
+print(lb_resid2_II)
+```
+12. SELECCIÓN AUTOMÁTICA DE GARCH
+```{r}
+# ============================================================
+# AUTO-SELECCIÓN DE MODELO GARCH (p=1..3, q=1..3)
+# ============================================================
+
+library(rugarch)
+
+mejor_garch <- function(serie, nombre, p_range = 1:3, q_range = 1:3) {
+  
+  cat("\n======================================\n")
+  cat("  SELECCIÓN AUTOMÁTICA DE GARCH –", nombre, "\n")
+  cat("======================================\n")
+  
+  best_aic <- Inf
+  best_bic <- Inf
+  best_order <- NULL
+  best_model <- NULL
+  
+  # Búsqueda de modelos
+  for (p in p_range) {
+    for (q in q_range) {
+      
+      spec <- ugarchspec(
+        variance.model = list(model = "sGARCH", garchOrder = c(p, q)),
+        mean.model     = list(armaOrder = c(0, 0), include.mean = TRUE),
+        distribution.model = "norm"
+      )
+      
+      fit <- tryCatch(
+        ugarchfit(spec, serie, solver = "hybrid"),
+        error = function(e) NULL
+      )
+      
+      if (!is.null(fit)) {
+        ic <- infocriteria(fit)
+        aic_val <- ic[1]   # AIC
+        bic_val <- ic[2]   # BIC
+        
+        if (bic_val < best_bic) {
+          best_bic  <- bic_val
+          best_aic  <- aic_val
+          best_order <- c(p, q)
+          best_model <- fit
+        }
+      }
+    }
+  }
+  
+  if (!is.null(best_model)) {
+    cat("→ Mejor modelo GARCH(", best_order[1], ",", best_order[2], 
+        ") con BIC=", round(best_bic, 4), 
+        " y AIC=", round(best_aic, 4), "\n", sep="")
+    cat("--------------------------------------\n")
+    show(best_model)
+  } else {
+    cat("❌ No se encontró un modelo GARCH válido.\n")
+  }
+  
+  return(list(
+    modelo = best_model,
+    orden = best_order
+  ))
+}
+
+# ============================================================
+# Aplicar a los portafolios
+# ============================================================
+
+serie_I  <- as.numeric(na.omit(ret_port1))
+serie_II <- as.numeric(na.omit(ret_port2))
+
+garch_I  <- mejor_garch(serie_I,  "Portafolio I (EC70% + AVAL30%)")
+garch_II <- mejor_garch(serie_II, "Portafolio II (EC40% + CIB60%)")
+
+cat("\n========== RESULTADOS SELECCIÓN GARCH ==========\n")
+cat("Portafolio I  → Mejor modelo GARCH(", garch_I$orden[1], ",", garch_I$orden[2], ")\n", sep="")
+cat("Portafolio II → Mejor modelo GARCH(", garch_II$orden[1], ",", garch_II$orden[2], ")\n", sep="")
+
+
+```
+
+13
+
+```{r}
+# ============================================================
+# PRONÓSTICO GARCH PARA 3 MESES (63 DÍAS)
+# ============================================================
+
+pronosticar_garch_3meses <- function(modelo_garch, nombre, dias = 63) {
+
+  cat("\n--- PRONÓSTICO GARCH 3 MESES -", nombre, "---\n")
+
+  if (is.null(modelo_garch)) {
+    cat("❌ No hay modelo GARCH disponible\n")
+    return(NULL)
+  }
+
+  # Pronóstico
+  forecast <- ugarchforecast(modelo_garch, n.ahead = dias)
+
+  # Extraer volatilidad (desviación estándar)
+  vol <- sigma(forecast)
+
+  volatilidad <- as.numeric(vol)
+
+  cat("Pronóstico de volatilidad para", dias, "días (3 meses)\n")
+
+  # Primer mes detallado
+  cat("\nPrimer mes (detallado por semana):\n")
+  for (semana in 0:3) {
+    ini <- semana * 5 + 1
+    fin <- ini + 4
+    vol_sem <- volatilidad[ini:fin]
+
+    cat("Semana", semana + 1, ":",
+        sprintf("%.6f", mean(vol_sem)), "\n")
+
+    for (i in seq_along(vol_sem)) {
+      dia_global <- ini + i - 1
+      cat("   Día", dia_global, ":", sprintf("%.6f", vol_sem[i]), "\n")
+    }
+  }
+
+  # Resumen mensual
+  cat("\nResumen mensual:\n")
+
+  for (mes in 0:2) {
+    ini <- mes * 21 + 1
+    fin <- ini + 20
+    vol_mes <- volatilidad[ini:fin]
+
+    cat("Mes", mes + 1, ":",
+        sprintf("%.6f", mean(vol_mes)),
+        "(min:", sprintf("%.6f", min(vol_mes)),
+        " max:", sprintf("%.6f", max(vol_mes)), ")\n")
+  }
+
+  # Estadísticas generales
+  cat("\nEstadísticas generales 3 meses:\n")
+  cat("Volatilidad promedio:", sprintf("%.6f", mean(volatilidad)), "\n")
+  cat("Volatilidad máxima:  ", sprintf("%.6f", max(volatilidad)), "\n")
+  cat("Volatilidad mínima:  ", sprintf("%.6f", min(volatilidad)), "\n")
+  cat("Rango:               ", sprintf("%.6f", max(volatilidad)-min(volatilidad)), "\n")
+
+  return(volatilidad)
+}
+
+# ============================================================
+# GRÁFICO DEL PRONÓSTICO 3 MESES
+# ============================================================
+
+graficar_pronostico_3meses <- function(vol_list, nombres) {
+  dias <- 1:63
+
+  plot(dias, vol_list[[1]], type="l", lwd=2,
+       xlab="Días hábiles",
+       ylab="Volatilidad",
+       main="Pronóstico de Volatilidad - Próximos 3 Meses")
+
+  colors <- c("blue", "red", "darkgreen", "purple")
+
+  for (i in seq_along(vol_list)) {
+    lines(dias, vol_list[[i]], lwd=2, col=colors[i])
+  }
+
+  abline(v=21, lty=2, col="gray40")
+  abline(v=42, lty=2, col="gray40")
+
+  legend("topleft", legend=nombres, col=colors, lwd=2)
+}
+# Pronóstico Portafolio I
+pronostico_3meses_I <- pronosticar_garch_3meses(
+  garch_I$modelo,
+  "Portafolio I (EC70% + AVAL30%)"
+)
+
+# Pronóstico Portafolio II
+pronostico_3meses_II <- pronosticar_garch_3meses(
+  garch_II$modelo,
+  "Portafolio II (EC40% + CIB60%)"
+)
+
+
+```
+
+13.
+```{r}
+# ============================================================
+# COMPARACIÓN 3 MESES
+# ============================================================
+
+if (!is.null(pronostico_3meses_I) && !is.null(pronostico_3meses_II)) {
+
+  cat("\n============================================================\n")
+  cat("                  COMPARACIÓN - PRÓXIMOS 3 MESES\n")
+  cat("============================================================\n")
+
+  vol_prom_I  <- mean(pronostico_3meses_I)
+  vol_prom_II <- mean(pronostico_3meses_II)
+
+  cat("Portafolio I  - Volatilidad promedio:", sprintf("%.6f", vol_prom_I), "\n")
+  cat("Portafolio II - Volatilidad promedio:", sprintf("%.6f", vol_prom_II), "\n")
+
+  diferencia <- abs(vol_prom_I - vol_prom_II)
+  dif_pct <- diferencia / min(vol_prom_I, vol_prom_II) * 100
+
+  cat("Diferencia:", sprintf("%.6f", diferencia),
+      " (", sprintf("%.1f", dif_pct), "% )\n", sep="")
+  if (vol_prom_I < vol_prom_II) {
+    cat("→ Portafolio I es MENOS volátil (más estable)\n")
+  } else {
+    cat("→ Portafolio II es MENOS volátil (más estable)\n")
+  }
+
+  # Gráfico comparativo
+  graficar_pronostico_3meses(
+    list(pronostico_3meses_I, pronostico_3meses_II),
+    c("Portafolio I (EC70%+AVAL30%)",
+      "Portafolio II (EC40%+CIB60%)")
+  )
+}
+
+```
+
+tabla
+
+```{r}
+# ============================================================
+# TABLA COMPARATIVA FINAL (corregida)
+# ============================================================
+
+summary <- data.frame(
+  Portafolio = c(
+    "I (70/30)", "II (40/60)",
+    "I_MinVar", "I_MaxSharpe",
+    "II_MinVar", "II_MaxSharpe"
+  ),
+  
+  Rendimiento = c(
+    mean_port1 * 100,
+    mean_port2 * 100,
+    front_I$mu_min * 100,
+    front_I$mu_max * 100,
+    front_II$mu_min * 100,
+    front_II$mu_max * 100
+  ),
+  
+  Riesgo = c(
+    std_port1 * 100,
+    std_port2 * 100,
+    front_I$sigma_min * 100,
+    front_I$sigma_max * 100,
+    front_II$sigma_min * 100,
+    front_II$sigma_max * 100
+  )
+)
+
+# Redondear solo columnas numéricas
+summary[, c("Rendimiento", "Riesgo")] <- round(summary[, c("Rendimiento", "Riesgo")], 3)
+
+print(summary)
+
+
+```
+
